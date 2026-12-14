@@ -1,0 +1,19 @@
+component = "file-read"
+
+# Reads an embedded file after composing the virtualization into the component.
+# Composing drops the virtualization of every subsystem that the component does
+# not import; the filesystem must be kept for a component that does import it.
+compose = true
+
+host-fs-path = "/mydir/file.txt"
+
+[virt-opts.stdio]
+stdin = "allow"
+stdout = "allow"
+stderr = "allow"
+
+[virt-opts.fs.preopens."/".dir."mydir".dir]
+"file.txt" = { source = "inner contents" }
+
+[expect]
+file-read = "inner contents"
