@@ -75,6 +75,10 @@ struct TestCase {
     host_env: Option<BTreeMap<String, String>>,
     host_config: Option<BTreeMap<String, String>>,
     host_fs_path: Option<String>,
+    /// Whether the component may write to the host filesystem. The harness preopens the
+    /// repository root as `/` for every test; it is read-only unless this is `true`. Tests that
+    /// write should only write under `/tests/generated`, which is ignored by git.
+    host_fs_writable: Option<bool>,
     virt_opts: Option<WasiVirt>,
     expect: TestExpectation,
 }
@@ -228,9 +232,14 @@ async fn virt_test() -> Result<()> {
         // execute the composed virtualized component test function
         debug!("- Executing composition");
         let mut builder = WasiCtxBuilder::new();
+        let (dir_perms, file_perms) = if test.host_fs_writable.unwrap_or(false) {
+            (DirPerms::all(), FilePerms::all())
+        } else {
+            (DirPerms::READ, FilePerms::READ)
+        };
         let _ = builder
             .inherit_stdio()
-            .preopened_dir(".", "/", DirPerms::READ, FilePerms::READ);
+            .preopened_dir(".", "/", dir_perms, file_perms);
         if let Some(host_env) = &test.host_env {
             for (k, v) in host_env {
                 builder.env(k, v);

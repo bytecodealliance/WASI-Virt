@@ -469,6 +469,19 @@ pub enum FilesystemDescriptor {
 }
 
 impl FilesystemDescriptor {
+    /// Resolves `path`, relative to this descriptor, to a location on the host. Returns `None` if
+    /// the path does not lead to the host, such as a path to an entry embedded in the static
+    /// index; those entries are read-only.
+    fn host_location(&self, path: &str) -> Option<(Rc<filesystem_types::Descriptor>, String)> {
+        match self {
+            Self::Host(host_fd) => Some((host_fd.clone(), path.to_string())),
+            Self::Static(entry) => match entry.lookup(path) {
+                Ok(Lookup::Host(host_fd, path)) => Some((host_fd, path)),
+                _ => None,
+            },
+        }
+    }
+
     fn get_type(&self) -> Result<DescriptorType, ErrorCode> {
         match self {
             Self::Static(entry) => Ok(entry.ty()),
@@ -892,11 +905,21 @@ impl GuestDescriptor for FilesystemDescriptor {
         debug!(
             "CALL wasi:filesystem/types#descriptor.write-via-stream FD={self:?} OFFSET={offset}",
         );
-        Err(ErrorCode::Access)
+        match self {
+            Self::Static(_) => Err(ErrorCode::Access),
+            Self::Host(descriptor) => Ok(OutputStream::new(IoOutputStream::Host(
+                descriptor.write_via_stream(offset).map_err(err_map)?,
+            ))),
+        }
     }
     fn append_via_stream(&self) -> Result<OutputStream, ErrorCode> {
         debug!("CALL wasi:filesystem/types#descriptor.append-via-stream FD={self:?}");
-        Err(ErrorCode::Access)
+        match self {
+            Self::Static(_) => Err(ErrorCode::Access),
+            Self::Host(descriptor) => Ok(OutputStream::new(IoOutputStream::Host(
+                descriptor.append_via_stream().map_err(err_map)?,
+            ))),
+        }
     }
     fn advise(&self, _: u64, _: u64, _: Advice) -> Result<(), ErrorCode> {
         debug!("CALL wasi:filesystem/types#descriptor.advise FD={self:?}");
@@ -904,19 +927,31 @@ impl GuestDescriptor for FilesystemDescriptor {
     }
     fn sync_data(&self) -> Result<(), ErrorCode> {
         debug!("CALL wasi:filesystem/types#descriptor.sync-data FD={self:?}");
-        Err(ErrorCode::Access)
+        match self {
+            Self::Static(_) => Err(ErrorCode::Access),
+            Self::Host(descriptor) => descriptor.sync_data().map_err(err_map),
+        }
     }
     fn get_flags(&self) -> Result<DescriptorFlags, ErrorCode> {
         debug!("CALL wasi:filesystem/types#descriptor.get-flags FD={self:?}");
-        Ok(DescriptorFlags::READ)
+        match self {
+            Self::Static(_) => Ok(DescriptorFlags::READ),
+            Self::Host(descriptor) => descriptor
+                .get_flags()
+                .map(|flags| DescriptorFlags::from_bits_retain(flags.bits()))
+                .map_err(err_map),
+        }
     }
     fn get_type(&self) -> Result<DescriptorType, ErrorCode> {
         debug!("CALL wasi:filesystem/types#descriptor.get-type FD={self:?}");
         self.get_type()
     }
-    fn set_size(&self, _: u64) -> Result<(), ErrorCode> {
+    fn set_size(&self, size: u64) -> Result<(), ErrorCode> {
         debug!("CALL wasi:filesystem/types#descriptor.set-size FD={self:?}");
-        Err(ErrorCode::Access)
+        match self {
+            Self::Static(_) => Err(ErrorCode::Access),
+            Self::Host(descriptor) => descriptor.set_size(size).map_err(err_map),
+        }
     }
     fn set_times(&self, _: NewTimestamp, _: NewTimestamp) -> Result<(), ErrorCode> {
         debug!("CALL wasi:filesystem/types#descriptor.set-times FD={self:?}");
@@ -934,9 +969,12 @@ impl GuestDescriptor for FilesystemDescriptor {
             Err(StreamError::LastOperationFailed(_)) => Err(ErrorCode::Io),
         }
     }
-    fn write(&self, _: Vec<u8>, _: u64) -> Result<u64, ErrorCode> {
+    fn write(&self, buffer: Vec<u8>, offset: u64) -> Result<u64, ErrorCode> {
         debug!("CALL wasi:filesystem/types#descriptor.write FD={self:?}");
-        Err(ErrorCode::Access)
+        match self {
+            Self::Static(_) => Err(ErrorCode::Access),
+            Self::Host(descriptor) => descriptor.write(&buffer, offset).map_err(err_map),
+        }
     }
     fn read_directory(&self) -> Result<DirectoryEntryStream, ErrorCode> {
         debug!("CALL wasi:filesystem/types#descriptor.read-directory FD={self:?}");
@@ -955,11 +993,15 @@ impl GuestDescriptor for FilesystemDescriptor {
     }
     fn sync(&self) -> Result<(), ErrorCode> {
         debug!("CALL wasi:filesystem/types#descriptor.sync FD={self:?}");
-        Err(ErrorCode::Access)
+        match self {
+            Self::Static(_) => Err(ErrorCode::Access),
+            Self::Host(descriptor) => descriptor.sync().map_err(err_map),
+        }
     }
     fn create_directory_at(&self, path: String) -> Result<(), ErrorCode> {
         debug!("CALL wasi:filesystem/types#descriptor.create-directory-at FD={self:?} PATH={path}",);
-        Err(ErrorCode::Access)
+        let (host_fd, path) = self.host_location(&path).ok_or(ErrorCode::Access)?;
+        host_fd.create_directory_at(&path).map_err(err_map)
     }
     fn stat(&self) -> Result<DescriptorStat, ErrorCode> {
         debug!("CALL wasi:filesystem/types#descriptor.stat FD={self:?}");
@@ -1076,11 +1118,24 @@ impl GuestDescriptor for FilesystemDescriptor {
     }
     fn remove_directory_at(&self, path: String) -> Result<(), ErrorCode> {
         debug!("CALL wasi:filesystem/types#descriptor.remove-directory-at FD={self:?} PATH={path}",);
-        Err(ErrorCode::Access)
+        let (host_fd, path) = self.host_location(&path).ok_or(ErrorCode::Access)?;
+        host_fd.remove_directory_at(&path).map_err(err_map)
     }
-    fn rename_at(&self, path: String, _: DescriptorBorrow, _: String) -> Result<(), ErrorCode> {
+    fn rename_at(
+        &self,
+        path: String,
+        new_descriptor: DescriptorBorrow,
+        new_path: String,
+    ) -> Result<(), ErrorCode> {
         debug!("CALL wasi:filesystem/types#descriptor.rename-at FD={self:?} PATH={path}",);
-        Err(ErrorCode::Access)
+        let new_descriptor: &Self = new_descriptor.get();
+        let (host_fd, path) = self.host_location(&path).ok_or(ErrorCode::Access)?;
+        let (new_host_fd, new_path) = new_descriptor
+            .host_location(&new_path)
+            .ok_or(ErrorCode::Access)?;
+        host_fd
+            .rename_at(&path, &new_host_fd, &new_path)
+            .map_err(err_map)
     }
     fn symlink_at(&self, path: String, _: String) -> Result<(), ErrorCode> {
         debug!("CALL wasi:filesystem/types#descriptor.symlink-at FD={self:?} PATH={path}",);
@@ -1088,7 +1143,8 @@ impl GuestDescriptor for FilesystemDescriptor {
     }
     fn unlink_file_at(&self, path: String) -> Result<(), ErrorCode> {
         debug!("CALL wasi:filesystem/types#descriptor.unlink-file-at FD={self:?} PATH={path}",);
-        Err(ErrorCode::Access)
+        let (host_fd, path) = self.host_location(&path).ok_or(ErrorCode::Access)?;
+        host_fd.unlink_file_at(&path).map_err(err_map)
     }
     fn is_same_object(&self, other: DescriptorBorrow) -> bool {
         let other: &Self = other.get();
