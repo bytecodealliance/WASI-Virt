@@ -286,29 +286,41 @@ impl StaticIndexEntry {
         let static_index = Io::static_index();
         Ok(&static_index[self.idx() + child_offset..self.idx() + child_offset + child_list_len])
     }
-    fn dir_lookup(&self, path: &str) -> Result<&StaticIndexEntry, ErrorCode> {
-        assert!(!path.is_empty());
+    /// Resolves `path` relative to this entry.
+    ///
+    /// Embedded entries are looked up in the static index. Once resolution reaches a runtime
+    /// (host-backed) entry, the rest of `path` is resolved on the host, relative to that entry's
+    /// host path. This also applies when this entry is itself a runtime entry.
+    ///
+    /// Takes `&'static self` because every entry lives in the static index for the lifetime of
+    /// the program, and the result may be `self`.
+    fn lookup(&'static self, path: &str) -> Result<Lookup, ErrorCode> {
+        if matches!(
+            self.ty,
+            StaticIndexType::RuntimeDir | StaticIndexType::RuntimeFile
+        ) {
+            let Some((host_fd, host_path)) = IoState::get_host_preopen(self.runtime_path()) else {
+                return Err(ErrorCode::NoEntry);
+            };
+            let path = match (host_path.is_empty(), path.is_empty()) {
+                (_, true) => host_path.to_string(),
+                (true, false) => path.to_string(),
+                (false, false) => format!("{host_path}/{path}"),
+            };
+            return Ok(Lookup::Host(host_fd, path));
+        }
+        if path.is_empty() || path == "." {
+            return Ok(Lookup::Static(self));
+        }
         let (first_part, rem) = match path.find('/') {
             Some(idx) => (&path[0..idx], &path[idx + 1..]),
-            None => {
-                if path == "." {
-                    return Ok(self);
-                } else {
-                    (path, "")
-                }
-            }
+            None => (path, ""),
         };
         let child_list = self.child_list()?;
-        if let Ok(child_idx) = child_list.binary_search_by(|entry| entry.name().cmp(first_part)) {
-            let child = &child_list[child_idx];
-            if !rem.is_empty() {
-                child.dir_lookup(rem)
-            } else {
-                Ok(child)
-            }
-        } else {
-            Err(ErrorCode::NoEntry)
-        }
+        let child_idx = child_list
+            .binary_search_by(|entry| entry.name().cmp(first_part))
+            .map_err(|_| ErrorCode::NoEntry)?;
+        child_list[child_idx].lookup(rem)
     }
     fn read(&self, offset: &Cell<u64>, len: u64) -> Result<Vec<u8>, StreamError> {
         match self.ty {
@@ -399,6 +411,14 @@ enum StaticIndexType {
     Dir,
     RuntimeDir,
     RuntimeFile,
+}
+
+/// The location a path resolves to; see [`StaticIndexEntry::lookup`].
+enum Lookup {
+    /// An entry embedded in the static index.
+    Static(&'static StaticIndexEntry),
+    /// A location on the host: a host preopen and a path relative to it.
+    Host(&'static filesystem_types::Descriptor, String),
 }
 
 #[derive(Debug, Clone)]
@@ -907,34 +927,23 @@ impl GuestDescriptor for FilesystemDescriptor {
     fn stat_at(&self, flags: PathFlags, path: String) -> Result<DescriptorStat, ErrorCode> {
         debug!("CALL wasi:filesystem/types#descriptor.stat-at FD={self:?} PATH={path}");
         match self {
-            Self::Static(entry) => {
-                let child = entry.dir_lookup(&path)?;
-                if matches!(
-                    child.ty,
-                    StaticIndexType::RuntimeDir | StaticIndexType::RuntimeFile
-                ) {
-                    let Some((host_fd, path)) = IoState::get_host_preopen(child.runtime_path())
-                    else {
-                        return Err(ErrorCode::NoEntry);
-                    };
-                    host_fd
-                        .stat_at(
-                            filesystem_types::PathFlags::from_bits_retain(flags.bits()),
-                            path,
-                        )
-                        .map(stat_map)
-                        .map_err(err_map)
-                } else {
-                    Ok(DescriptorStat {
-                        type_: child.ty(),
-                        link_count: 0,
-                        size: child.size()?,
-                        data_access_timestamp: None,
-                        data_modification_timestamp: None,
-                        status_change_timestamp: None,
-                    })
-                }
-            }
+            Self::Static(entry) => match entry.lookup(&path)? {
+                Lookup::Host(host_fd, path) => host_fd
+                    .stat_at(
+                        filesystem_types::PathFlags::from_bits_retain(flags.bits()),
+                        &path,
+                    )
+                    .map(stat_map)
+                    .map_err(err_map),
+                Lookup::Static(child) => Ok(DescriptorStat {
+                    type_: child.ty(),
+                    link_count: 0,
+                    size: child.size()?,
+                    data_access_timestamp: None,
+                    data_modification_timestamp: None,
+                    status_change_timestamp: None,
+                }),
+            },
             Self::Host(host_fd) => host_fd
                 .stat_at(
                     filesystem_types::PathFlags::from_bits_retain(flags.bits()),
@@ -973,20 +982,12 @@ impl GuestDescriptor for FilesystemDescriptor {
     ) -> Result<Descriptor, ErrorCode> {
         debug!("CALL wasi:filesystem/types#descriptor.open-at FD={self:?} PATH={path}",);
         match self {
-            Self::Static(entry) => {
-                let child = entry.dir_lookup(&path)?;
-                if matches!(
-                    child.ty,
-                    StaticIndexType::RuntimeDir | StaticIndexType::RuntimeFile
-                ) {
-                    let Some((host_fd, path)) = IoState::get_host_preopen(child.runtime_path())
-                    else {
-                        return Err(ErrorCode::NoEntry);
-                    };
+            Self::Static(entry) => match entry.lookup(&path)? {
+                Lookup::Host(host_fd, path) => {
                     let child_fd = host_fd
                         .open_at(
                             filesystem_types::PathFlags::from_bits_retain(path_flags.bits()),
-                            path,
+                            &path,
                             filesystem_types::OpenFlags::from_bits_retain(open_flags.bits()),
                             filesystem_types::DescriptorFlags::from_bits_retain(
                                 descriptor_flags.bits(),
@@ -994,10 +995,9 @@ impl GuestDescriptor for FilesystemDescriptor {
                         )
                         .map_err(err_map)?;
                     Ok(Descriptor::new(Self::Host(Rc::new(child_fd))))
-                } else {
-                    Ok(Descriptor::new(Self::Static(child)))
                 }
-            }
+                Lookup::Static(child) => Ok(Descriptor::new(Self::Static(child))),
+            },
             Self::Host(host_fd) => {
                 let child_fd = host_fd
                     .open_at(
@@ -1016,21 +1016,10 @@ impl GuestDescriptor for FilesystemDescriptor {
     fn readlink_at(&self, path: String) -> Result<String, ErrorCode> {
         debug!("CALL wasi:filesystem/types#descriptor.readlink-at FD={self:?} PATH={path}",);
         match self {
-            Self::Static(entry) => {
-                let child = entry.dir_lookup(&path)?;
-                if matches!(
-                    child.ty,
-                    StaticIndexType::RuntimeDir | StaticIndexType::RuntimeFile
-                ) {
-                    let Some((host_fd, path)) = IoState::get_host_preopen(child.runtime_path())
-                    else {
-                        return Err(ErrorCode::NoEntry);
-                    };
-                    host_fd.readlink_at(path).map_err(err_map)
-                } else {
-                    Err(ErrorCode::Invalid)
-                }
-            }
+            Self::Static(entry) => match entry.lookup(&path)? {
+                Lookup::Host(host_fd, path) => host_fd.readlink_at(&path).map_err(err_map),
+                Lookup::Static(_) => Err(ErrorCode::Invalid),
+            },
             Self::Host(host_fd) => host_fd.readlink_at(&path).map_err(err_map),
         }
     }
@@ -1081,30 +1070,19 @@ impl GuestDescriptor for FilesystemDescriptor {
     ) -> Result<MetadataHashValue, ErrorCode> {
         debug!("CALL wasi:filesystem/types#descriptor.metadata-hash-at FD={self:?} PATH={path}",);
         match self {
-            Self::Static(entry) => {
-                let child = entry.dir_lookup(&path)?;
-                if matches!(
-                    child.ty,
-                    StaticIndexType::RuntimeDir | StaticIndexType::RuntimeFile
-                ) {
-                    let Some((host_fd, path)) = IoState::get_host_preopen(child.runtime_path())
-                    else {
-                        return Err(ErrorCode::NoEntry);
-                    };
-                    host_fd
-                        .metadata_hash_at(
-                            filesystem_types::PathFlags::from_bits_retain(path_flags.bits()),
-                            path,
-                        )
-                        .map(metadata_hash_map)
-                        .map_err(err_map)
-                } else {
-                    Ok(MetadataHashValue {
-                        upper: child.idx() as u64,
-                        lower: 0,
-                    })
-                }
-            }
+            Self::Static(entry) => match entry.lookup(&path)? {
+                Lookup::Host(host_fd, path) => host_fd
+                    .metadata_hash_at(
+                        filesystem_types::PathFlags::from_bits_retain(path_flags.bits()),
+                        &path,
+                    )
+                    .map(metadata_hash_map)
+                    .map_err(err_map),
+                Lookup::Static(child) => Ok(MetadataHashValue {
+                    upper: child.idx() as u64,
+                    lower: 0,
+                }),
+            },
             Self::Host(host_fd) => host_fd
                 .metadata_hash_at(
                     filesystem_types::PathFlags::from_bits_retain(path_flags.bits()),
