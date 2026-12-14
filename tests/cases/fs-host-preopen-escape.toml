@@ -1,0 +1,22 @@
+component = "file-read"
+
+# Tries to leave a `runtime-dir` mount with `..`.
+#
+# The mount gives the component `/tests/fixtures/runtime-dir` and nothing else
+# of the host. The file read here is next to that directory, inside the host
+# preopen but outside the mount, so the host has to refuse the path. See
+# fs-host-preopen-inner-read.toml for the layout.
+host-fs-path = "/runtime-dir/../outside-runtime-dir.txt"
+
+[virt-opts.stdio]
+stdin = "allow"
+stdout = "allow"
+stderr = "allow"
+
+[virt-opts.fs.preopens."/runtime-dir"]
+runtime-dir = "/tests/fixtures/runtime-dir"
+
+[expect]
+file-read = """
+ERR: reading metadata /runtime-dir/../outside-runtime-dir.txt
+Os { code: 63, kind: PermissionDenied, message: "Operation not permitted" }"""

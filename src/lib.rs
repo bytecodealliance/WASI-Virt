@@ -99,9 +99,10 @@ pub struct VirtResult {
 
 /// These prefixes are searched for when determining whether to
 /// filter certain capabilities. See [`WasiVirt::filter_imports`]
-const IMPORT_FILTER_PREFIXES: [&str; 9] = [
+const IMPORT_FILTER_PREFIXES: [&str; 10] = [
     "wasi:cli/environment",
     "wasi:config/store",
+    "wasi:filesystem/",
     "wasi:cli/std",
     "wasi:cli/terminal",
     "wasi:clocks/",

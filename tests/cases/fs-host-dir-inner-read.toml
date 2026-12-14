@@ -1,0 +1,27 @@
+component = "file-read"
+
+# Reads a file from a host directory that is mounted with `runtime-dir`.
+#
+# A `runtime-dir` entry is not embedded in the component. It names a directory
+# that the host provides when the component runs; for example, a directory of
+# input files that only exist at runtime. The virtual filesystem knows about
+# the mount point, but not the files inside it, so a path like
+# `/runtime-dir/file.txt` has to be resolved by the host.
+#
+# The test harness preopens the repository root as `/` on the host, so
+# `/tests/fixtures/runtime-dir` refers to that directory in this repository.
+host-fs-path = "/runtime-dir/file.txt"
+
+[virt-opts.stdio]
+stdin = "allow"
+stdout = "allow"
+stderr = "allow"
+
+# Here the mount is nested in a virtual `/` directory, so the path passes
+# through a virtual directory before reaching the host.
+[virt-opts.fs.preopens."/".dir]
+"runtime-dir" = { runtime-dir = "/tests/fixtures/runtime-dir" }
+
+# The contents of tests/fixtures/runtime-dir/file.txt.
+[expect]
+file-read = "The quick brown fox jumps over the lazy dog.\n"
