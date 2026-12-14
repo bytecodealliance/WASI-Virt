@@ -279,37 +279,78 @@ impl StaticIndexEntry {
         }
     }
     fn child_list(&self) -> Result<&'static [StaticIndexEntry], ErrorCode> {
-        if !matches!(self.ty(), DescriptorType::Directory) {
+        // Only an embedded directory has a child list. A runtime directory is also a directory,
+        // but its data is a host path.
+        if !matches!(self.ty, StaticIndexType::Dir) {
             return Err(ErrorCode::NotDirectory);
         }
         let (child_offset, child_list_len) = unsafe { self.data.dir };
         let static_index = Io::static_index();
         Ok(&static_index[self.idx() + child_offset..self.idx() + child_offset + child_list_len])
     }
+    /// Opens the host directory that this runtime directory entry refers to.
+    ///
+    /// Paths below a runtime directory are resolved relative to this descriptor, instead of
+    /// being appended to the entry's host path. The host then confines them to the directory:
+    /// neither `..` nor a symlink can lead from it into the rest of the host preopen.
+    fn runtime_dir(&self) -> Result<Rc<filesystem_types::Descriptor>, ErrorCode> {
+        let Some((host_fd, host_path)) = IoState::get_host_preopen(self.runtime_path()) else {
+            return Err(ErrorCode::NoEntry);
+        };
+        if host_path.is_empty() {
+            // The runtime directory is the host preopen itself.
+            return Ok(host_fd.clone());
+        }
+        // Keep the access that the host grants on the preopen.
+        let flags = host_fd.get_flags().map_err(err_map)?
+            & (filesystem_types::DescriptorFlags::READ
+                | filesystem_types::DescriptorFlags::MUTATE_DIRECTORY);
+        host_fd
+            .open_at(
+                filesystem_types::PathFlags::SYMLINK_FOLLOW,
+                host_path,
+                filesystem_types::OpenFlags::DIRECTORY,
+                flags,
+            )
+            .map(Rc::new)
+            .map_err(err_map)
+    }
     /// Resolves `path` relative to this entry.
     ///
     /// Embedded entries are looked up in the static index. Once resolution reaches a runtime
-    /// (host-backed) entry, the rest of `path` is resolved on the host, relative to that entry's
-    /// host path. This also applies when this entry is itself a runtime entry.
+    /// (host-backed) entry, the rest of `path` is resolved on the host, confined to that entry;
+    /// see [`StaticIndexEntry::runtime_dir`].
     ///
     /// Takes `&'static self` because every entry lives in the static index for the lifetime of
     /// the program, and the result may be `self`.
     fn lookup(&'static self, path: &str) -> Result<Lookup, ErrorCode> {
-        if matches!(
-            self.ty,
-            StaticIndexType::RuntimeDir | StaticIndexType::RuntimeFile
-        ) {
-            let Some((host_fd, host_path)) = IoState::get_host_preopen(self.runtime_path()) else {
-                return Err(ErrorCode::NoEntry);
-            };
-            let path = match (host_path.is_empty(), path.is_empty()) {
-                (_, true) => host_path.to_string(),
-                (true, false) => path.to_string(),
-                (false, false) => format!("{host_path}/{path}"),
-            };
-            return Ok(Lookup::Host(host_fd, path));
+        // As on the host, the empty path does not name this entry; `.` does.
+        if path.is_empty() {
+            return Err(ErrorCode::NoEntry);
         }
-        if path.is_empty() || path == "." {
+        self.resolve(path)
+    }
+    /// Implements [`StaticIndexEntry::lookup`]. Here an empty `path` means that resolution has
+    /// reached this entry.
+    fn resolve(&'static self, path: &str) -> Result<Lookup, ErrorCode> {
+        let is_self = path.is_empty() || path == ".";
+        match self.ty {
+            StaticIndexType::RuntimeDir if !is_self => {
+                return Ok(Lookup::Host(self.runtime_dir()?, path.to_string()));
+            }
+            StaticIndexType::RuntimeFile if !is_self => return Err(ErrorCode::NotDirectory),
+            StaticIndexType::RuntimeDir | StaticIndexType::RuntimeFile => {
+                let Some((host_fd, host_path)) = IoState::get_host_preopen(self.runtime_path())
+                else {
+                    return Err(ErrorCode::NoEntry);
+                };
+                // An empty host path means the entry is the host preopen itself.
+                let host_path = if host_path.is_empty() { "." } else { host_path };
+                return Ok(Lookup::Host(host_fd.clone(), host_path.to_string()));
+            }
+            _ => {}
+        }
+        if is_self {
             return Ok(Lookup::Static(self));
         }
         let (first_part, rem) = match path.find('/') {
@@ -320,7 +361,7 @@ impl StaticIndexEntry {
         let child_idx = child_list
             .binary_search_by(|entry| entry.name().cmp(first_part))
             .map_err(|_| ErrorCode::NoEntry)?;
-        child_list[child_idx].lookup(rem)
+        child_list[child_idx].resolve(rem)
     }
     fn read(&self, offset: &Cell<u64>, len: u64) -> Result<Vec<u8>, StreamError> {
         match self.ty {
@@ -417,8 +458,8 @@ enum StaticIndexType {
 enum Lookup {
     /// An entry embedded in the static index.
     Static(&'static StaticIndexEntry),
-    /// A location on the host: a host preopen and a path relative to it.
-    Host(&'static filesystem_types::Descriptor, String),
+    /// A location on the host: a host descriptor and a path relative to it.
+    Host(Rc<filesystem_types::Descriptor>, String),
 }
 
 #[derive(Debug, Clone)]
@@ -502,7 +543,17 @@ impl IoState {
 
         let preopens = Io::preopens();
         for preopen in preopens {
-            let fd = FilesystemDescriptor::Static(preopen);
+            let fd = match preopen.ty {
+                // A preopen that is a runtime directory is opened on the host here, so that the
+                // guest holds a host descriptor for it, as it does for any other runtime
+                // directory it opens. If the host does not provide the directory, the guest
+                // does not get the preopen.
+                StaticIndexType::RuntimeDir => match preopen.runtime_dir() {
+                    Ok(host_fd) => FilesystemDescriptor::Host(host_fd),
+                    Err(_) => continue,
+                },
+                _ => FilesystemDescriptor::Static(preopen),
+            };
             let entry = (fd, preopen.name().to_string());
             unsafe { STATE.preopen_directories.push(entry) }
         }
@@ -510,7 +561,7 @@ impl IoState {
         unsafe { STATE.initialized = true };
     }
 
-    fn get_host_preopen(path: &str) -> Option<(&'static filesystem_types::Descriptor, &str)> {
+    fn get_host_preopen(path: &str) -> Option<(&'static Rc<filesystem_types::Descriptor>, &str)> {
         let path = if let Some(stripped) = path.strip_prefix("./") {
             stripped
         } else {
