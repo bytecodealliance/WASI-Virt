@@ -1,15 +1,11 @@
 component = "file-write"
 
-# Writes a file into a host directory that is mounted with `runtime-dir`, then
-# reads it back.
+# Writes a file into a host directory that is mounted with `runtime-dir`.
 #
 # A component often needs somewhere to put its results; for example, an `/out`
 # directory whose contents the host collects after the component has run.
 # Files embedded in the component are read-only, but a `runtime-dir` is backed
 # by a real host directory, so writes to it should reach the host.
-#
-# The `file-write` component writes a fixed sentence to `host-fs-path`, then
-# reads the file back and returns what it read.
 host-fs-path = "/out/fs-host-dir-write.txt"
 
 # The harness preopens the repository root as `/`, read-only by default. This
@@ -25,6 +21,7 @@ stderr = "allow"
 [virt-opts.fs.preopens."/out"]
 runtime-dir = "/tests/generated"
 
-# The sentence the `file-write` component writes.
-[expect]
-file-read = "The quick brown fox jumps over the lazy dog.\n"
+# The write must succeed, and the file must appear on the host.
+[expect.file-write]
+contents = "The quick brown fox jumps over the lazy dog.\n"
+host-path = "tests/generated/fs-host-dir-write.txt"

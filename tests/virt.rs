@@ -55,9 +55,29 @@ struct TestExpectation {
     env: Option<Vec<(String, String)>>,
     config: Option<Vec<(String, String)>>,
     file_read: Option<String>,
+    file_write: Option<TestExpectationFileWrite>,
     encapsulation: Option<bool>,
     stdout: Option<String>,
     imports: Option<TestExpectationImports>,
+}
+
+/// Has the component write `contents` to `host-fs-path` (a path in the component's virtual
+/// filesystem), then checks the outcome:
+///
+/// - With `host-path`, the write must succeed, and afterwards the host file at `host-path`
+///   (relative to the repository root) must hold `contents`. Checking the host file shows that
+///   the write reached the host, not just the component's view of it.
+/// - With `fails = true`, the write must fail. Only the failure is checked, not the error, whose
+///   message depends on the host.
+///
+/// Exactly one of the two must be given.
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+struct TestExpectationFileWrite {
+    contents: String,
+    host_path: Option<String>,
+    #[serde(default)]
+    fails: bool,
 }
 
 #[derive(Deserialize, Debug)]
@@ -353,6 +373,56 @@ async fn virt_test() -> Result<()> {
                 debug!("expected: {expect_file_read}\n");
                 debug!("got: {file_read}\n");
                 bail!("Unexpected file read result testing [{test_case_path:?}]",);
+            }
+        }
+
+        // fs write expectation check
+        if let Some(expect_file_write) = &test.expect.file_write {
+            let TestExpectationFileWrite {
+                contents,
+                host_path,
+                fails,
+            } = expect_file_write;
+            if host_path.is_some() == *fails {
+                bail!(
+                    "Exactly one of `host-path` and `fails` must be given in [{test_case_path:?}]"
+                );
+            }
+            if let Some(host_path) = host_path {
+                // The file is removed before the write, so that one left by an earlier run cannot
+                // make the test pass. Only files that the harness generates may be removed.
+                if !host_path.starts_with("tests/generated/") {
+                    bail!("`host-path` must be under tests/generated/ in [{test_case_path:?}]");
+                }
+                match fs::remove_file(host_path) {
+                    Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(err.into())
+                    }
+                    _ => {}
+                }
+            }
+            let result = instance
+                .call_test_file_write(&mut store, test.host_fs_path.as_ref().unwrap(), contents)
+                .await?;
+            debug!("> file write result: {result:?}");
+            match (result, host_path) {
+                (Ok(()), Some(host_path)) => {
+                    let written = fs::read_to_string(host_path).context(format!(
+                        "Reading the written file testing [{test_case_path:?}]"
+                    ))?;
+                    if !written.eq(contents) {
+                        debug!("expected: {contents}\n");
+                        debug!("got: {written}\n");
+                        bail!("Unexpected written file contents testing [{test_case_path:?}]");
+                    }
+                }
+                (Err(_), None) => {}
+                (Ok(()), None) => {
+                    bail!("Expected the file write to fail testing [{test_case_path:?}]")
+                }
+                (Err(err), Some(_)) => {
+                    bail!("Unexpected file write error testing [{test_case_path:?}]: {err}")
+                }
             }
         }
 

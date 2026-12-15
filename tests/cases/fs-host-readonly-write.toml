@@ -1,0 +1,24 @@
+component = "file-write"
+
+# Tries to write into a `runtime-dir` whose host directory is read-only.
+#
+# The virtual filesystem passes writes in a `runtime-dir` through to the host,
+# so the host's permissions apply: a component cannot write where the host does
+# not allow it. See fs-host-dir-write.toml for a write that succeeds.
+host-fs-path = "/out/fs-host-readonly-write.txt"
+
+# `host-fs-writable` is not set, so the harness preopens the repository root
+# read-only. The mount points at `/tests/generated`, so if the write did get
+# through, it would land in a directory that git ignores.
+
+[virt-opts.stdio]
+stdin = "allow"
+stdout = "allow"
+stderr = "allow"
+
+[virt-opts.fs.preopens."/out"]
+runtime-dir = "/tests/generated"
+
+[expect.file-write]
+contents = "The quick brown fox jumps over the lazy dog.\n"
+fails = true

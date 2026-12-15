@@ -1,0 +1,19 @@
+component = "file-write"
+
+# Tries to overwrite a file that is embedded in the component.
+#
+# Embedded files are part of the component itself and are read-only, so the
+# write must fail.
+host-fs-path = "/mydir/file.txt"
+
+[virt-opts.stdio]
+stdin = "allow"
+stdout = "allow"
+stderr = "allow"
+
+[virt-opts.fs.preopens."/".dir."mydir".dir]
+"file.txt" = { source = "inner contents" }
+
+[expect.file-write]
+contents = "The quick brown fox jumps over the lazy dog.\n"
+fails = true

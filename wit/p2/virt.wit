@@ -216,5 +216,8 @@ world virt-test {
   export test-get-env: func() -> list<tuple<string, string>>;
   export test-get-config: func() -> list<tuple<string, string>>;
   export test-file-read: func(path: string) -> string;
+  // Writes `contents` to the file at `path`, creating or replacing it, and returns an error
+  // message if the write fails.
+  export test-file-write: func(path: string, contents: string) -> result<_, string>;
   export test-stdio: func();
 }
