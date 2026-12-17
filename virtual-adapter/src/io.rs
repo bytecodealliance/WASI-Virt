@@ -832,8 +832,14 @@ impl OutgoingHandler for VirtAdapter {
         request: OutgoingRequest,
         options: Option<RequestOptions>,
     ) -> Result<FutureIncomingResponse, HttpErrorCode> {
+        let request = request.into_inner::<HttpOutgoingRequest>().0;
+        // The request is owned by the adapter from here on, so the guest cannot change it after
+        // it has been checked.
+        if !crate::http_allow::allows(&request) {
+            return Err(HttpErrorCode::HttpRequestDenied);
+        }
         outgoing_handler::handle(
-            request.into_inner::<HttpOutgoingRequest>().0,
+            request,
             options.map(|options| options.into_inner::<HttpRequestOptions>().0),
         )
         .map(|response| FutureIncomingResponse::new(HttpFutureIncomingResponse(response)))
