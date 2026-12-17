@@ -18,6 +18,11 @@ use wasmtime::{
 };
 use wasmtime_wasi::{DirPerms, FilePerms, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 use wasmtime_wasi_config::{WasiConfig, WasiConfigVariables};
+use wasmtime_wasi_http::p2::bindings::http::types::ErrorCode;
+use wasmtime_wasi_http::p2::body::HyperOutgoingBody;
+use wasmtime_wasi_http::p2::types::{HostFutureIncomingResponse, OutgoingRequestConfig};
+use wasmtime_wasi_http::p2::{HttpResult, WasiHttpCtxView, WasiHttpHooks, WasiHttpView};
+use wasmtime_wasi_http::WasiHttpCtx;
 use wit_component::{ComponentEncoder, DecodedWasm};
 use wit_parser::WorldItem;
 
@@ -59,6 +64,49 @@ struct TestExpectation {
     encapsulation: Option<bool>,
     stdout: Option<String>,
     imports: Option<TestExpectationImports>,
+    http_requests: Option<Vec<TestHttpRequest>>,
+}
+
+/// An outgoing HTTP request that the test component sends, and whether the virtualization should
+/// allow it, passing it to the host, or refuse it.
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+struct TestHttpRequest {
+    method: String,
+    scheme: Option<String>,
+    authority: String,
+    path_with_query: String,
+    allowed: bool,
+}
+
+/// A request that reached the host.
+#[derive(Debug)]
+struct HostHttpRequest {
+    method: String,
+    uri: String,
+    use_tls: bool,
+}
+
+/// Records the outgoing HTTP requests that reach the host, and refuses them, so that tests never
+/// use the network.
+#[derive(Default)]
+struct RecordingHttpHooks {
+    requests: Vec<HostHttpRequest>,
+}
+
+impl WasiHttpHooks for RecordingHttpHooks {
+    fn send_request(
+        &mut self,
+        request: hyper::Request<HyperOutgoingBody>,
+        config: OutgoingRequestConfig,
+    ) -> HttpResult<HostFutureIncomingResponse> {
+        self.requests.push(HostHttpRequest {
+            method: request.method().to_string(),
+            uri: request.uri().to_string(),
+            use_tls: config.use_tls,
+        });
+        Err(ErrorCode::ConnectionRefused.into())
+    }
 }
 
 /// Has the component apply `ops` to its filesystem, in order, and checks the result of each.
@@ -405,12 +453,23 @@ async fn virt_test() -> Result<()> {
             table: ResourceTable,
             wasi: WasiCtx,
             wasi_config: WasiConfigVariables,
+            wasi_http: WasiHttpCtx,
+            http_hooks: RecordingHttpHooks,
         }
         impl WasiView for CommandCtx {
             fn ctx(&mut self) -> WasiCtxView<'_> {
                 WasiCtxView {
                     ctx: &mut self.wasi,
                     table: &mut self.table,
+                }
+            }
+        }
+        impl WasiHttpView for CommandCtx {
+            fn http(&mut self) -> WasiHttpCtxView<'_> {
+                WasiHttpCtxView {
+                    ctx: &mut self.wasi_http,
+                    table: &mut self.table,
+                    hooks: &mut self.http_hooks,
                 }
             }
         }
@@ -421,6 +480,7 @@ async fn virt_test() -> Result<()> {
         }
 
         wasmtime_wasi::p2::add_to_linker_async(&mut linker)?;
+        wasmtime_wasi_http::p2::add_only_http_to_linker_async(&mut linker)?;
         wasmtime_wasi_config::add_to_linker(&mut linker, |ctx: &mut CommandCtx| {
             WasiConfig::new(ctx.wasi_config())
         })?;
@@ -430,6 +490,8 @@ async fn virt_test() -> Result<()> {
                 table,
                 wasi,
                 wasi_config,
+                wasi_http: WasiHttpCtx::new(),
+                http_hooks: RecordingHttpHooks::default(),
             },
         );
 
@@ -538,6 +600,40 @@ async fn virt_test() -> Result<()> {
         if let Some(_expect_stdout) = &test.expect.stdout {
             // todo: expectation pending wasmtime stream flushing
             instance.call_test_stdio(&mut store).await?;
+        }
+
+        // HTTP request expectation check: an allowed request must reach the host unchanged, over
+        // HTTPS, and a refused one must fail with `HTTP-request-denied` without reaching it
+        if let Some(expect_http_requests) = &test.expect.http_requests {
+            for expected in expect_http_requests {
+                let host_requests_before = store.data().http_hooks.requests.len();
+                let denied = instance
+                    .call_test_http_request(
+                        &mut store,
+                        &expected.method,
+                        expected.scheme.as_deref(),
+                        &expected.authority,
+                        &expected.path_with_query,
+                    )
+                    .await?;
+                let host_requests = &store.data().http_hooks.requests[host_requests_before..];
+                let as_expected = if expected.allowed {
+                    let uri = format!("https://{}{}", expected.authority, expected.path_with_query);
+                    !denied
+                        && matches!(host_requests, [request]
+                            if request.method == expected.method
+                                && request.uri == uri
+                                && request.use_tls)
+                } else {
+                    denied && host_requests.is_empty()
+                };
+                if !as_expected {
+                    bail!(
+                        "Unexpected outcome for HTTP request {expected:?} testing {test_case_path:?}: \
+                         denied: {denied}, requests that reached the host: {host_requests:?}"
+                    );
+                }
+            }
         }
 
         if let Some(expect_imports) = &test.expect.imports {

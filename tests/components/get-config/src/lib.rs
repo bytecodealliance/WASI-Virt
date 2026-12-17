@@ -22,6 +22,14 @@ impl Guest for VirtTestComponent {
     fn test_stdio() -> () {
         unimplemented!();
     }
+    fn test_http_request(
+        _method: String,
+        _scheme: Option<String>,
+        _authority: String,
+        _path_with_query: String,
+    ) -> bool {
+        unimplemented!();
+    }
 }
 
 export!(VirtTestComponent);
