@@ -5,7 +5,8 @@ component = "file-write"
 # A component often needs somewhere to put its results; for example, an `/out`
 # directory whose contents the host collects after the component has run.
 # Files embedded in the component are read-only, but a `runtime-dir` is backed
-# by a real host directory, so writes to it should reach the host.
+# by a real host directory, so with `allow-writes` writes to it reach the
+# host.
 host-fs-path = "/out/fs-host-dir-write.txt"
 
 # The harness preopens the repository root as `/`, read-only by default. This
@@ -17,6 +18,9 @@ host-fs-writable = true
 stdin = "allow"
 stdout = "allow"
 stderr = "allow"
+
+[virt-opts.fs]
+allow-writes = true
 
 [virt-opts.fs.preopens."/out"]
 runtime-dir = "/tests/generated"

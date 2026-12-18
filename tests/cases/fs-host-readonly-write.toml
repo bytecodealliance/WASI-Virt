@@ -16,6 +16,9 @@ stdin = "allow"
 stdout = "allow"
 stderr = "allow"
 
+[virt-opts.fs]
+allow-writes = true
+
 [virt-opts.fs.preopens."/out"]
 runtime-dir = "/tests/generated"
 

@@ -203,6 +203,7 @@ impl WasiVirt {
         // TODO enable once wasi:config/store is stable
         // self.config().allow_all();
         self.fs().allow_host_preopens();
+        self.fs().allow_writes();
         self.stdio().allow();
     }
 
@@ -217,6 +218,7 @@ impl WasiVirt {
         // TODO enable once wasi:config/store is stable
         // self.config().deny_all();
         self.fs().deny_host_preopens();
+        self.fs().deny_writes();
         self.stdio().ignore();
     }
 

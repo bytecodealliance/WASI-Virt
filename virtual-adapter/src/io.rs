@@ -89,6 +89,7 @@ const FLAGS_IGNORE_STDOUT: u32 = 1 << 4;
 const FLAGS_IGNORE_STDERR: u32 = 1 << 5;
 const FLAGS_HOST_PREOPENS: u32 = 1 << 6;
 const FLAGS_HOST_PASSTHROUGH: u32 = 1 << 7;
+const FLAGS_FS_WRITES: u32 = 1 << 8;
 
 #[macro_export]
 macro_rules! debug {
@@ -206,6 +207,19 @@ impl Io {
     }
     fn host_preopens() -> bool {
         (unsafe { io.flags }) & FLAGS_HOST_PREOPENS > 0
+    }
+    /// Whether the component may change host-backed files and directories. Without this, the
+    /// virtual filesystem is read-only, whatever access the host grants.
+    fn fs_writes() -> bool {
+        (unsafe { io.flags }) & FLAGS_FS_WRITES > 0
+    }
+    /// Fails with `access` unless the component may change host-backed files and directories.
+    fn check_fs_writes() -> Result<(), ErrorCode> {
+        if Io::fs_writes() {
+            Ok(())
+        } else {
+            Err(ErrorCode::Access)
+        }
     }
 }
 
@@ -971,18 +985,24 @@ impl GuestDescriptor for FilesystemDescriptor {
         );
         match self {
             Self::Static(_) => Err(ErrorCode::Access),
-            Self::Host(descriptor) => Ok(OutputStream::new(IoOutputStream::Host(
-                descriptor.write_via_stream(offset).map_err(err_map)?,
-            ))),
+            Self::Host(descriptor) => {
+                Io::check_fs_writes()?;
+                Ok(OutputStream::new(IoOutputStream::Host(
+                    descriptor.write_via_stream(offset).map_err(err_map)?,
+                )))
+            }
         }
     }
     fn append_via_stream(&self) -> Result<OutputStream, ErrorCode> {
         debug!("CALL wasi:filesystem/types#descriptor.append-via-stream FD={self:?}");
         match self {
             Self::Static(_) => Err(ErrorCode::Access),
-            Self::Host(descriptor) => Ok(OutputStream::new(IoOutputStream::Host(
-                descriptor.append_via_stream().map_err(err_map)?,
-            ))),
+            Self::Host(descriptor) => {
+                Io::check_fs_writes()?;
+                Ok(OutputStream::new(IoOutputStream::Host(
+                    descriptor.append_via_stream().map_err(err_map)?,
+                )))
+            }
         }
     }
     fn advise(&self, _: u64, _: u64, _: Advice) -> Result<(), ErrorCode> {
@@ -1000,10 +1020,20 @@ impl GuestDescriptor for FilesystemDescriptor {
         debug!("CALL wasi:filesystem/types#descriptor.get-flags FD={self:?}");
         match self {
             Self::Static(_) => Ok(DescriptorFlags::READ),
-            Self::Host(descriptor) => descriptor
-                .get_flags()
-                .map(|flags| DescriptorFlags::from_bits_retain(flags.bits()))
-                .map_err(err_map),
+            Self::Host(descriptor) => {
+                let flags = DescriptorFlags::from_bits_retain(
+                    descriptor.get_flags().map_err(err_map)?.bits(),
+                );
+                if Io::fs_writes() {
+                    Ok(flags)
+                } else {
+                    // The host may allow writes that the virtual filesystem does not.
+                    let denied = DescriptorFlags::WRITE | DescriptorFlags::MUTATE_DIRECTORY;
+                    Ok(DescriptorFlags::from_bits_retain(
+                        flags.bits() & !denied.bits(),
+                    ))
+                }
+            }
         }
     }
     fn get_type(&self) -> Result<DescriptorType, ErrorCode> {
@@ -1014,7 +1044,10 @@ impl GuestDescriptor for FilesystemDescriptor {
         debug!("CALL wasi:filesystem/types#descriptor.set-size FD={self:?}");
         match self {
             Self::Static(_) => Err(ErrorCode::Access),
-            Self::Host(descriptor) => descriptor.set_size(size).map_err(err_map),
+            Self::Host(descriptor) => {
+                Io::check_fs_writes()?;
+                descriptor.set_size(size).map_err(err_map)
+            }
         }
     }
     fn set_times(&self, _: NewTimestamp, _: NewTimestamp) -> Result<(), ErrorCode> {
@@ -1037,7 +1070,10 @@ impl GuestDescriptor for FilesystemDescriptor {
         debug!("CALL wasi:filesystem/types#descriptor.write FD={self:?}");
         match self {
             Self::Static(_) => Err(ErrorCode::Access),
-            Self::Host(descriptor) => descriptor.write(&buffer, offset).map_err(err_map),
+            Self::Host(descriptor) => {
+                Io::check_fs_writes()?;
+                descriptor.write(&buffer, offset).map_err(err_map)
+            }
         }
     }
     fn read_directory(&self) -> Result<DirectoryEntryStream, ErrorCode> {
@@ -1066,6 +1102,7 @@ impl GuestDescriptor for FilesystemDescriptor {
         debug!("CALL wasi:filesystem/types#descriptor.create-directory-at FD={self:?} PATH={path}",);
         match self.change_target(&path)? {
             ChangeTarget::Host(host_fd, path) => {
+                Io::check_fs_writes()?;
                 host_fd.create_directory_at(&path).map_err(err_map)
             }
             ChangeTarget::Embedded | ChangeTarget::Mount => Err(ErrorCode::Exist),
@@ -1150,6 +1187,13 @@ impl GuestDescriptor for FilesystemDescriptor {
             },
             Self::Host(host_fd) => (host_fd.clone(), path),
         };
+        // Creating or truncating a file changes the host, and so does writing to it. Directory
+        // changes are checked when they are made, so `mutate-directory` is not checked here.
+        let changes_file = open_flags.bits() & (OpenFlags::CREATE | OpenFlags::TRUNCATE).bits();
+        let writes = descriptor_flags.bits() & DescriptorFlags::WRITE.bits();
+        if changes_file != 0 || writes != 0 {
+            Io::check_fs_writes()?;
+        }
         let child_fd = host_fd
             .open_at(
                 filesystem_types::PathFlags::from_bits_retain(path_flags.bits()),
@@ -1176,6 +1220,7 @@ impl GuestDescriptor for FilesystemDescriptor {
         debug!("CALL wasi:filesystem/types#descriptor.remove-directory-at FD={self:?} PATH={path}",);
         match self.change_target(&path)? {
             ChangeTarget::Host(host_fd, path) => {
+                Io::check_fs_writes()?;
                 host_fd.remove_directory_at(&path).map_err(err_map)
             }
             ChangeTarget::Embedded => Err(ErrorCode::Access),
@@ -1202,6 +1247,7 @@ impl GuestDescriptor for FilesystemDescriptor {
             ChangeTarget::Embedded | ChangeTarget::Absent => return Err(ErrorCode::Access),
             ChangeTarget::Mount => return Err(ErrorCode::Busy),
         };
+        Io::check_fs_writes()?;
         host_fd
             .rename_at(&path, &new_host_fd, &new_path)
             .map_err(err_map)
@@ -1213,7 +1259,10 @@ impl GuestDescriptor for FilesystemDescriptor {
     fn unlink_file_at(&self, path: String) -> Result<(), ErrorCode> {
         debug!("CALL wasi:filesystem/types#descriptor.unlink-file-at FD={self:?} PATH={path}",);
         match self.change_target(&path)? {
-            ChangeTarget::Host(host_fd, path) => host_fd.unlink_file_at(&path).map_err(err_map),
+            ChangeTarget::Host(host_fd, path) => {
+                Io::check_fs_writes()?;
+                host_fd.unlink_file_at(&path).map_err(err_map)
+            }
             ChangeTarget::Embedded => Err(ErrorCode::Access),
             ChangeTarget::Mount => Err(ErrorCode::Busy),
             ChangeTarget::Absent => Err(ErrorCode::NoEntry),

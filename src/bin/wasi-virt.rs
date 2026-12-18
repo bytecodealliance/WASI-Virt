@@ -77,6 +77,11 @@ struct Args {
     #[arg(long, default_missing_value="true", num_args=0..=1, help_heading = "Fs")]
     allow_fs: Option<bool>,
 
+    /// Allow the component to change host-backed files and directories (runtime preopens and
+    /// host preopens), where the host allows. Without it the virtual filesystem is read-only.
+    #[arg(long, default_missing_value="true", num_args=0..=1, help_heading = "Fs")]
+    allow_fs_write: Option<bool>,
+
     /// Mount a virtual directory globbed from the local filesystem
     #[arg(long, value_name("preopen=virtualdir"), value_parser = parse_key_val::<String, String>, help_heading = "Fs")]
     mount: Option<Vec<(String, String)>>,
@@ -237,6 +242,9 @@ fn main() -> Result<()> {
     }
     if args.allow_fs.unwrap_or(allow_all) {
         fs.allow_host_preopens();
+    }
+    if args.allow_fs_write.unwrap_or(allow_all) {
+        fs.allow_writes();
     }
 
     if let Some(compose) = args.compose {
