@@ -1,0 +1,38 @@
+component = "fs-ops"
+
+# Replaces the host directory behind a `runtime-dir` after it is first used.
+#
+# A runtime directory is opened on first use and stays bound to that
+# directory, like a mount, so every path through it resolves against the same
+# host directory. If the host path were resolved again for each operation, a
+# rename between two operations could make them act on different directories.
+#
+# `/parent` mounts the directory that holds `/out`'s host path, which lets the
+# component itself move that path and put another directory in its place.
+
+host-fs-writable = true
+
+[virt-opts.stdio]
+stdin = "allow"
+stdout = "allow"
+stderr = "allow"
+
+[virt-opts.fs]
+allow-writes = true
+
+[virt-opts.fs.preopens."/".dir]
+"out" = { runtime-dir = "/fs-host-mount-pinned/a" }
+"parent" = { runtime-dir = "/fs-host-mount-pinned" }
+
+[expect.fs-ops]
+host-dir = "tests/generated/fs-host-mount-pinned"
+ops = [
+  { op = "create-dir", path = "/parent/a" },
+  { op = "write-file", path = "/out/one.txt", contents = "one" },
+  { op = "rename", path = "/parent/a", to = "/parent/a-moved" },
+  { op = "create-dir", path = "/parent/a" },
+  { op = "read-file", path = "/out/one.txt", contents = "one" },
+  { op = "write-file", path = "/out/two.txt", contents = "two" },
+]
+host-files = { "a-moved/one.txt" = "one", "a-moved/two.txt" = "two" }
+host-absent = ["a/one.txt", "a/two.txt"]

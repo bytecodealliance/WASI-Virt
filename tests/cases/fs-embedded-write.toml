@@ -1,19 +1,33 @@
-component = "file-write"
+component = "fs-ops"
 
-# Tries to overwrite a file that is embedded in the component.
+# Tries to change files and directories that are embedded in the component.
 #
-# Embedded files are part of the component itself and are read-only, so the
-# write must fail.
-host-fs-path = "/mydir/file.txt"
+# Embedded entries are part of the component itself and are read-only, even
+# with `allow-writes`. The errors match a read-only directory on a host: a
+# missing entry is `NotFound`, an existing one `AlreadyExists`, and anything
+# else is refused.
 
 [virt-opts.stdio]
 stdin = "allow"
 stdout = "allow"
 stderr = "allow"
 
+[virt-opts.fs]
+allow-writes = true
+
 [virt-opts.fs.preopens."/".dir."mydir".dir]
 "file.txt" = { source = "inner contents" }
 
-[expect.file-write]
-contents = "The quick brown fox jumps over the lazy dog.\n"
-fails = true
+[expect.fs-ops]
+ops = [
+  { op = "write-file", path = "/mydir/file.txt", contents = "text", error = "PermissionDenied" },
+  { op = "read-file", path = "/mydir/file.txt", contents = "inner contents" },
+  { op = "remove-file", path = "/mydir/file.txt", error = "PermissionDenied" },
+  { op = "remove-file", path = "/mydir/missing.txt", error = "NotFound" },
+  { op = "remove-dir", path = "/mydir", error = "PermissionDenied" },
+  { op = "create-dir", path = "/mydir", error = "AlreadyExists" },
+  { op = "create-dir", path = "/mydir/new", error = "PermissionDenied" },
+  { op = "create-dir", path = "/missing/new", error = "NotFound" },
+  { op = "rename", path = "/mydir/file.txt", to = "/mydir/moved.txt", error = "PermissionDenied" },
+  { op = "rename", path = "/mydir/missing.txt", to = "/mydir/moved.txt", error = "NotFound" },
+]

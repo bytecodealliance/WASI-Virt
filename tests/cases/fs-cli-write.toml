@@ -1,0 +1,19 @@
+component = "fs-ops"
+
+# Builds the virtualization with the `wasi-virt` command, and writes through a
+# `--preopen` mapping that `--allow-fs-write` makes writable.
+
+host-fs-writable = true
+
+virt-args = ["--allow-fs-write", "--preopen=/out=/fs-cli-write"]
+
+[expect.fs-ops]
+host-dir = "tests/generated/fs-cli-write"
+ops = [
+  { op = "create-dir", path = "/out/dir" },
+  { op = "write-file", path = "/out/dir/result.txt", contents = "written" },
+  { op = "rename", path = "/out/dir/result.txt", to = "/out/result.txt" },
+  { op = "remove-dir", path = "/out/dir" },
+]
+host-files = { "result.txt" = "written" }
+host-absent = ["dir"]

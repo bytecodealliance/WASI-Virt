@@ -1,0 +1,26 @@
+component = "fs-ops"
+
+# Tries to write into a `runtime-dir` without `allow-writes`.
+#
+# The host directory is writable, but the virtual filesystem is read-only
+# unless writes are allowed, so nothing reaches the host. Reads still work.
+
+host-fs-writable = true
+
+[virt-opts.stdio]
+stdin = "allow"
+stdout = "allow"
+stderr = "allow"
+
+[virt-opts.fs.preopens."/".dir]
+"out" = { runtime-dir = "/fs-host-write-denied" }
+
+[expect.fs-ops]
+host-dir = "tests/generated/fs-host-write-denied"
+ops = [
+  { op = "write-file", path = "/out/result.txt", contents = "text", error = "PermissionDenied" },
+  { op = "append-file", path = "/out/result.txt", contents = "text", error = "PermissionDenied" },
+  { op = "create-dir", path = "/out/dir", error = "PermissionDenied" },
+  { op = "read-file", path = "/out/result.txt", error = "NotFound" },
+]
+host-absent = ["result.txt", "dir"]

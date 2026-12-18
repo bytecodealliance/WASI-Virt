@@ -216,8 +216,26 @@ world virt-test {
   export test-get-env: func() -> list<tuple<string, string>>;
   export test-get-config: func() -> list<tuple<string, string>>;
   export test-file-read: func(path: string) -> string;
-  // Writes `contents` to the file at `path`, creating or replacing it, and returns an error
-  // message if the write fails.
-  export test-file-write: func(path: string, contents: string) -> result<_, string>;
+
+  /// An operation on the component's filesystem, for `test-fs-op`. Paths are in the
+  /// component's filesystem.
+  variant fs-op {
+    /// Reads the file at the path.
+    read-file(string),
+    /// Writes the contents to the file at the path, creating or replacing it, then syncs it.
+    write-file(tuple<string, string>),
+    /// Appends the contents to the file at the path, creating it if needed.
+    append-file(tuple<string, string>),
+    /// Sets the length of the file at the path, which must exist.
+    set-len(tuple<string, u64>),
+    create-dir(string),
+    remove-dir(string),
+    remove-file(string),
+    /// Renames the entry at the first path to the second.
+    rename(tuple<string, string>),
+  }
+  /// Applies `op`. Returns the file's contents for `read-file`, and an empty string otherwise.
+  /// On failure, returns the kind of the I/O error, such as `NotFound`.
+  export test-fs-op: func(op: fs-op) -> result<string, string>;
   export test-stdio: func();
 }

@@ -1,17 +1,13 @@
-component = "file-write"
+component = "fs-ops"
 
-# Writes a file into a host directory that is mounted with `runtime-dir`.
+# Writes a file into a host directory that is preopened with `runtime-dir`.
 #
 # A component often needs somewhere to put its results; for example, an `/out`
 # directory whose contents the host collects after the component has run.
 # Files embedded in the component are read-only, but a `runtime-dir` is backed
-# by a real host directory, so with `allow-writes` writes to it reach the
-# host.
-host-fs-path = "/out/fs-host-dir-write.txt"
+# by a real host directory, so with `allow-writes` writes to it reach the host.
 
-# The harness preopens the repository root as `/`, read-only by default. This
-# test needs to write, so it asks for write access. It only writes under
-# `/tests/generated`, which the harness creates and git ignores.
+# The harness preopens `tests/generated` as `/`, with write access.
 host-fs-writable = true
 
 [virt-opts.stdio]
@@ -23,9 +19,13 @@ stderr = "allow"
 allow-writes = true
 
 [virt-opts.fs.preopens."/out"]
-runtime-dir = "/tests/generated"
+runtime-dir = "/fs-host-dir-write"
 
-# The write must succeed, and the file must appear on the host.
-[expect.file-write]
-contents = "The quick brown fox jumps over the lazy dog.\n"
-host-path = "tests/generated/fs-host-dir-write.txt"
+[expect.fs-ops]
+host-dir = "tests/generated/fs-host-dir-write"
+ops = [
+  { op = "write-file", path = "/out/result.txt", contents = "The quick brown fox jumps over the lazy dog.\n" },
+  { op = "append-file", path = "/out/result.txt", contents = "Again.\n" },
+  { op = "read-file", path = "/out/result.txt", contents = "The quick brown fox jumps over the lazy dog.\nAgain.\n" },
+]
+host-files = { "result.txt" = "The quick brown fox jumps over the lazy dog.\nAgain.\n" }

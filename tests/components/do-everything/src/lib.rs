@@ -30,7 +30,7 @@ impl Guest for VirtTestComponent {
         );
         fs::read_to_string(&path).unwrap_or_else(|e| format!("ERR: {:?}", e))
     }
-    fn test_file_write(_path: String, _contents: String) -> Result<(), String> {
+    fn test_fs_op(_op: FsOp) -> Result<String, String> {
         unreachable!();
     }
     fn test_stdio() -> () {

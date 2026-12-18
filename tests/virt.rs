@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{self, Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -55,29 +55,107 @@ struct TestExpectation {
     env: Option<Vec<(String, String)>>,
     config: Option<Vec<(String, String)>>,
     file_read: Option<String>,
-    file_write: Option<TestExpectationFileWrite>,
+    fs_ops: Option<TestExpectationFsOps>,
     encapsulation: Option<bool>,
     stdout: Option<String>,
     imports: Option<TestExpectationImports>,
 }
 
-/// Has the component write `contents` to `host-fs-path` (a path in the component's virtual
-/// filesystem), then checks the outcome:
-///
-/// - With `host-path`, the write must succeed, and afterwards the host file at `host-path`
-///   (relative to the repository root) must hold `contents`. Checking the host file shows that
-///   the write reached the host, not just the component's view of it.
-/// - With `fails = true`, the write must fail. Only the failure is checked, not the error, whose
-///   message depends on the host.
-///
-/// Exactly one of the two must be given.
+/// Has the component apply `ops` to its filesystem, in order, and checks the result of each.
+/// Then checks the host directory `host-dir`, so that a change is seen to reach the host and not
+/// just the component's view of it.
 #[derive(Deserialize, Debug)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
-struct TestExpectationFileWrite {
-    contents: String,
-    host_path: Option<String>,
+struct TestExpectationFsOps {
+    /// A directory on the host, relative to the repository root and under `tests/generated/`.
+    /// The harness creates it empty before the component runs.
+    host_dir: Option<String>,
+    ops: Vec<TestFsOp>,
+    /// Files that must be in `host-dir` afterwards, by path relative to it, with their contents.
     #[serde(default)]
-    fails: bool,
+    host_files: BTreeMap<String, String>,
+    /// Paths relative to `host-dir` that must not exist afterwards.
+    #[serde(default)]
+    host_absent: Vec<String>,
+}
+
+/// One filesystem operation; see `fs-op` in the `virt-test` world.
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+struct TestFsOp {
+    op: TestFsOpKind,
+    path: String,
+    /// The new path, for `rename`.
+    to: Option<String>,
+    /// The contents to write, for `write-file` and `append-file`; the expected contents, for a
+    /// `read-file` that succeeds.
+    contents: Option<String>,
+    /// The new length, for `set-len`.
+    len: Option<u64>,
+    /// The kind of the I/O error that the operation must fail with, such as `NotFound`, as
+    /// Rust's `std::io::ErrorKind` names it. The operation must succeed if this is not given.
+    error: Option<String>,
+}
+
+#[derive(Deserialize, Debug, Clone, Copy)]
+#[serde(rename_all = "kebab-case")]
+enum TestFsOpKind {
+    ReadFile,
+    WriteFile,
+    AppendFile,
+    SetLen,
+    CreateDir,
+    RemoveDir,
+    RemoveFile,
+    Rename,
+}
+
+impl TestFsOp {
+    fn to_fs_op(&self) -> Result<FsOp> {
+        let path = self.path.clone();
+        let contents = || {
+            self.contents
+                .clone()
+                .with_context(|| format!("`{:?}` needs `contents`", self.op))
+        };
+        Ok(match self.op {
+            TestFsOpKind::ReadFile => FsOp::ReadFile(path),
+            TestFsOpKind::WriteFile => FsOp::WriteFile((path, contents()?)),
+            TestFsOpKind::AppendFile => FsOp::AppendFile((path, contents()?)),
+            TestFsOpKind::SetLen => {
+                FsOp::SetLen((path, self.len.context("`set-len` needs `len`")?))
+            }
+            TestFsOpKind::CreateDir => FsOp::CreateDir(path),
+            TestFsOpKind::RemoveDir => FsOp::RemoveDir(path),
+            TestFsOpKind::RemoveFile => FsOp::RemoveFile(path),
+            TestFsOpKind::Rename => {
+                FsOp::Rename((path, self.to.clone().context("`rename` needs `to`")?))
+            }
+        })
+    }
+}
+
+/// Checks that `path` is relative and made only of plain names, so that it cannot lead out of
+/// the directory it is joined to.
+fn plain_relative_path(path: &str) -> Result<&Path> {
+    let path = Path::new(path);
+    if path.as_os_str().is_empty()
+        || !path
+            .components()
+            .all(|c| matches!(c, path::Component::Normal(_)))
+    {
+        bail!("{path:?} must be a relative path without `.` or `..`");
+    }
+    Ok(path)
+}
+
+/// Checks that `host_dir` is a directory that the harness may empty: one under `tests/generated`.
+fn generated_host_dir(host_dir: &str) -> Result<PathBuf> {
+    let path = plain_relative_path(host_dir)?;
+    if !path.starts_with("tests/generated") || path == Path::new("tests/generated") {
+        bail!("`host-dir` {host_dir:?} must be under tests/generated/");
+    }
+    Ok(path.to_path_buf())
 }
 
 #[derive(Deserialize, Debug)]
@@ -95,11 +173,16 @@ struct TestCase {
     host_env: Option<BTreeMap<String, String>>,
     host_config: Option<BTreeMap<String, String>>,
     host_fs_path: Option<String>,
-    /// Whether the component may write to the host filesystem. The harness preopens the
-    /// repository root as `/` for every test; it is read-only unless this is `true`. Tests that
-    /// write should only write under `/tests/generated`, which is ignored by git.
-    host_fs_writable: Option<bool>,
+    /// What the host preopens as `/`. By default it is the repository root, read-only. With
+    /// `host-fs-writable = true`, it is `tests/generated` instead, which git ignores, with full
+    /// access: a test that writes can only write there.
+    #[serde(default)]
+    host_fs_writable: bool,
+    /// Options for the virtualization, as the library takes them.
     virt_opts: Option<WasiVirt>,
+    /// Arguments for the `wasi-virt` command, to build the virtualization with it instead of
+    /// with the library from `virt-opts`. The harness adds `--out` and `--wasi-version`.
+    virt_args: Option<Vec<String>>,
     expect: TestExpectation,
 }
 
@@ -167,40 +250,60 @@ async fn virt_test() -> Result<()> {
 
         let mut virt_component_path = generated_path.join(test_case_name);
         virt_component_path.set_extension("wasm");
-        let mut virt_opts = test.virt_opts.clone().unwrap_or_default();
-        virt_opts.exit(Default::default());
-        if debug_enabled {
-            virt_opts.debug(true);
-            if test_case_name != "encapsulate" {
-                virt_opts.wasm_opt(false);
+        let virt_adapter = if let Some(virt_args) = &test.virt_args {
+            if test.virt_opts.is_some() || test.compose.is_some() {
+                bail!("`virt-args` cannot be combined with `virt-opts` or `compose` in [{test_case_path:?}]");
             }
-        }
-        if let Some(compose) = test.compose {
-            if compose {
-                let compose_path = generated_component_path
-                    .clone()
-                    .into_os_string()
-                    .into_string()
-                    .unwrap();
-                virt_opts.compose_component_path(compose_path);
-                virt_opts.filter_imports()?;
+            let output = Command::new(env!("CARGO_BIN_EXE_wasi-virt"))
+                .args(virt_args)
+                .arg("--wasi-version=0.2.12")
+                .arg("--out")
+                .arg(&virt_component_path)
+                .output()?;
+            if !output.status.success() {
+                bail!(
+                    "wasi-virt failed for [{test_case_path:?}]:\n{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
             }
-        }
+            fs::read(&virt_component_path)?
+        } else {
+            let mut virt_opts = test.virt_opts.clone().unwrap_or_default();
+            virt_opts.exit(Default::default());
+            if debug_enabled {
+                virt_opts.debug(true);
+                if test_case_name != "encapsulate" {
+                    virt_opts.wasm_opt(false);
+                }
+            }
+            if let Some(compose) = test.compose {
+                if compose {
+                    let compose_path = generated_component_path
+                        .clone()
+                        .into_os_string()
+                        .into_string()
+                        .unwrap();
+                    virt_opts.compose_component_path(compose_path);
+                    virt_opts.filter_imports()?;
+                }
+            }
 
-        virt_opts.wasi_version(semver::Version::new(0, 2, 12));
+            virt_opts.wasi_version(semver::Version::new(0, 2, 12));
 
-        let virt_component = virt_opts.finish().with_context(|| {
-            format!(
-                "Error creating virtual adapter {:?} for {:?}",
-                test_case_path, component_core_path
-            )
-        })?;
+            let virt_component = virt_opts.finish().with_context(|| {
+                format!(
+                    "Error creating virtual adapter {:?} for {:?}",
+                    test_case_path, component_core_path
+                )
+            })?;
 
-        fs::write(&virt_component_path, &virt_component.adapter)?;
+            fs::write(&virt_component_path, &virt_component.adapter)?;
+            virt_component.adapter
+        };
 
         // verify the encapsulation
         if test.expect.encapsulation.unwrap_or(false) {
-            if let Some(impt) = has_component_import(virt_component.adapter.as_slice())? {
+            if let Some(impt) = has_component_import(virt_adapter.as_slice())? {
                 panic!(
                     "Unexpected import \"{impt}\" in virtualization {:?}",
                     virt_component_path
@@ -213,7 +316,7 @@ async fn virt_test() -> Result<()> {
         let component_bytes = match test.compose {
             Some(true) => {
                 // adapter is already composed
-                virt_component.adapter
+                virt_adapter
             }
             _ => {
                 // compose the test component with the defined test virtualization
@@ -251,15 +354,26 @@ async fn virt_test() -> Result<()> {
 
         // execute the composed virtualized component test function
         debug!("- Executing composition");
+        if let Some(host_dir) = test
+            .expect
+            .fs_ops
+            .as_ref()
+            .and_then(|e| e.host_dir.as_ref())
+        {
+            let host_dir = generated_host_dir(host_dir)?;
+            match fs::remove_dir_all(&host_dir) {
+                Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err.into()),
+                _ => {}
+            }
+            fs::create_dir_all(&host_dir)?;
+        }
         let mut builder = WasiCtxBuilder::new();
-        let (dir_perms, file_perms) = if test.host_fs_writable.unwrap_or(false) {
-            (DirPerms::all(), FilePerms::all())
+        let _ = builder.inherit_stdio();
+        if test.host_fs_writable {
+            builder.preopened_dir(&generated_path, "/", DirPerms::all(), FilePerms::all())?;
         } else {
-            (DirPerms::READ, FilePerms::READ)
-        };
-        let _ = builder
-            .inherit_stdio()
-            .preopened_dir(".", "/", dir_perms, file_perms);
+            builder.preopened_dir(".", "/", DirPerms::READ, FilePerms::READ)?;
+        }
         if let Some(host_env) = &test.host_env {
             for (k, v) in host_env {
                 builder.env(k, v);
@@ -376,52 +490,47 @@ async fn virt_test() -> Result<()> {
             }
         }
 
-        // fs write expectation check
-        if let Some(expect_file_write) = &test.expect.file_write {
-            let TestExpectationFileWrite {
-                contents,
-                host_path,
-                fails,
-            } = expect_file_write;
-            if host_path.is_some() == *fails {
-                bail!(
-                    "Exactly one of `host-path` and `fails` must be given in [{test_case_path:?}]"
-                );
-            }
-            if let Some(host_path) = host_path {
-                // The file is removed before the write, so that one left by an earlier run cannot
-                // make the test pass. Only files that the harness generates may be removed.
-                if !host_path.starts_with("tests/generated/") {
-                    bail!("`host-path` must be under tests/generated/ in [{test_case_path:?}]");
-                }
-                match fs::remove_file(host_path) {
-                    Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
-                        return Err(err.into())
+        // fs operations expectation check
+        if let Some(expect_fs_ops) = &test.expect.fs_ops {
+            for (idx, op) in expect_fs_ops.ops.iter().enumerate() {
+                let result = instance
+                    .call_test_fs_op(&mut store, &op.to_fs_op()?)
+                    .await?;
+                debug!("> fs op {idx} {op:?}: {result:?}");
+                match (&result, &op.error) {
+                    (Ok(output), None) => {
+                        if let (TestFsOpKind::ReadFile, Some(contents)) = (op.op, &op.contents) {
+                            if output != contents {
+                                bail!("Unexpected contents from fs op {idx} {op:?}: {output:?}, testing [{test_case_path:?}]");
+                            }
+                        }
                     }
-                    _ => {}
+                    (Err(kind), Some(expected)) if kind == expected => {}
+                    _ => bail!(
+                        "Unexpected result from fs op {idx} {op:?}: {result:?}, testing [{test_case_path:?}]"
+                    ),
                 }
             }
-            let result = instance
-                .call_test_file_write(&mut store, test.host_fs_path.as_ref().unwrap(), contents)
-                .await?;
-            debug!("> file write result: {result:?}");
-            match (result, host_path) {
-                (Ok(()), Some(host_path)) => {
-                    let written = fs::read_to_string(host_path).context(format!(
-                        "Reading the written file testing [{test_case_path:?}]"
-                    ))?;
-                    if !written.eq(contents) {
-                        debug!("expected: {contents}\n");
-                        debug!("got: {written}\n");
-                        bail!("Unexpected written file contents testing [{test_case_path:?}]");
+            let host_files = &expect_fs_ops.host_files;
+            let host_absent = &expect_fs_ops.host_absent;
+            if !host_files.is_empty() || !host_absent.is_empty() {
+                let host_dir = generated_host_dir(expect_fs_ops.host_dir.as_deref().with_context(|| {
+                    format!("`host-files` and `host-absent` need `host-dir` in [{test_case_path:?}]")
+                })?)?;
+                for (path, contents) in host_files {
+                    let host_path = host_dir.join(plain_relative_path(path)?);
+                    let written = fs::read_to_string(&host_path).with_context(|| {
+                        format!("Reading {host_path:?} testing [{test_case_path:?}]")
+                    })?;
+                    if &written != contents {
+                        bail!("Unexpected contents in {host_path:?}: {written:?}, testing [{test_case_path:?}]");
                     }
                 }
-                (Err(_), None) => {}
-                (Ok(()), None) => {
-                    bail!("Expected the file write to fail testing [{test_case_path:?}]")
-                }
-                (Err(err), Some(_)) => {
-                    bail!("Unexpected file write error testing [{test_case_path:?}]: {err}")
+                for path in host_absent {
+                    let host_path = host_dir.join(plain_relative_path(path)?);
+                    if fs::symlink_metadata(&host_path).is_ok() {
+                        bail!("{host_path:?} should not exist, testing [{test_case_path:?}]");
+                    }
                 }
             }
         }

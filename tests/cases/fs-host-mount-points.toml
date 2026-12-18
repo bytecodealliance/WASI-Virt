@@ -1,0 +1,45 @@
+component = "fs-ops"
+
+# Tries to remove, rename or replace mount points: runtime entries themselves.
+#
+# A mount point names a host path outside what the component was given (the
+# host directory that contains the mounted one), so the entry itself must not
+# change, as with `EBUSY` for a mount point on Linux. What is inside a mounted
+# directory can change, and so can the contents of a mounted file.
+#
+# `/parent` mounts the directory that holds the other two mounts' host paths,
+# so that this test can set them up, and check that they were left alone.
+
+host-fs-writable = true
+
+[virt-opts.stdio]
+stdin = "allow"
+stdout = "allow"
+stderr = "allow"
+
+[virt-opts.fs]
+allow-writes = true
+
+[virt-opts.fs.preopens."/".dir]
+"out" = { runtime-dir = "/fs-host-mount-points/out" }
+"parent" = { runtime-dir = "/fs-host-mount-points" }
+"cfg.txt" = { runtime-file = "/fs-host-mount-points/cfg.txt" }
+
+[expect.fs-ops]
+host-dir = "tests/generated/fs-host-mount-points"
+ops = [
+  { op = "create-dir", path = "/parent/out" },
+  { op = "write-file", path = "/parent/cfg.txt", contents = "config" },
+  { op = "read-file", path = "/cfg.txt", contents = "config" },
+  # `out` is empty, so only the mount point check stops its removal.
+  { op = "remove-dir", path = "/out", error = "ResourceBusy" },
+  { op = "rename", path = "/out", to = "/parent/moved", error = "ResourceBusy" },
+  { op = "create-dir", path = "/out", error = "AlreadyExists" },
+  { op = "remove-file", path = "/cfg.txt", error = "ResourceBusy" },
+  { op = "write-file", path = "/parent/other.txt", contents = "other" },
+  { op = "rename", path = "/parent/other.txt", to = "/cfg.txt", error = "ResourceBusy" },
+  { op = "write-file", path = "/cfg.txt", contents = "updated" },
+  { op = "write-file", path = "/out/x.txt", contents = "x" },
+]
+host-files = { "cfg.txt" = "updated", "other.txt" = "other", "out/x.txt" = "x" }
+host-absent = ["moved"]
