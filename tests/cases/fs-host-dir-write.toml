@@ -1,0 +1,31 @@
+component = "fs-ops"
+
+# Writes a file into a host directory that is preopened with `runtime-dir`.
+#
+# A component often needs somewhere to put its results; for example, an `/out`
+# directory whose contents the host collects after the component has run.
+# Files embedded in the component are read-only, but a `runtime-dir` is backed
+# by a real host directory, so with `allow-writes` writes to it reach the host.
+
+# The harness preopens `tests/generated` as `/`, with write access.
+host-fs-writable = true
+
+[virt-opts.stdio]
+stdin = "allow"
+stdout = "allow"
+stderr = "allow"
+
+[virt-opts.fs]
+allow-writes = true
+
+[virt-opts.fs.preopens."/out"]
+runtime-dir = "/fs-host-dir-write"
+
+[expect.fs-ops]
+host-dir = "tests/generated/fs-host-dir-write"
+ops = [
+  { op = "write-file", path = "/out/result.txt", contents = "The quick brown fox jumps over the lazy dog.\n" },
+  { op = "append-file", path = "/out/result.txt", contents = "Again.\n" },
+  { op = "read-file", path = "/out/result.txt", contents = "The quick brown fox jumps over the lazy dog.\nAgain.\n" },
+]
+host-files = { "result.txt" = "The quick brown fox jumps over the lazy dog.\nAgain.\n" }

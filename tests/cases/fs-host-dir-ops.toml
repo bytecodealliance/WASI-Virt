@@ -1,0 +1,41 @@
+component = "fs-ops"
+
+# Changes files and directories in a `runtime-dir` mounted inside a virtual
+# directory, so that each path passes through the virtual `/` before reaching
+# the host.
+#
+# Renames out of the mount into the virtual directory are refused: the virtual
+# directory is embedded in the component, so nothing can be created in it.
+
+host-fs-writable = true
+
+[virt-opts.stdio]
+stdin = "allow"
+stdout = "allow"
+stderr = "allow"
+
+[virt-opts.fs]
+allow-writes = true
+
+[virt-opts.fs.preopens."/".dir]
+"out" = { runtime-dir = "/fs-host-dir-ops" }
+"embedded.txt" = { source = "embedded" }
+
+[expect.fs-ops]
+host-dir = "tests/generated/fs-host-dir-ops"
+ops = [
+  { op = "create-dir", path = "/out/sub" },
+  { op = "write-file", path = "/out/sub/a.txt", contents = "hello world" },
+  { op = "set-len", path = "/out/sub/a.txt", len = 5 },
+  { op = "read-file", path = "/out/sub/a.txt", contents = "hello" },
+  { op = "rename", path = "/out/sub/a.txt", to = "/out/b.txt" },
+  { op = "read-file", path = "/out/sub/a.txt", error = "NotFound" },
+  { op = "write-file", path = "/out/c.txt", contents = "c" },
+  { op = "remove-file", path = "/out/c.txt" },
+  { op = "remove-dir", path = "/out/sub" },
+  { op = "rename", path = "/out/b.txt", to = "/embedded.txt", error = "PermissionDenied" },
+  { op = "rename", path = "/out/b.txt", to = "/new.txt", error = "PermissionDenied" },
+  { op = "rename", path = "/embedded.txt", to = "/out/embedded.txt", error = "PermissionDenied" },
+]
+host-files = { "b.txt" = "hello" }
+host-absent = ["sub", "c.txt", "embedded.txt"]

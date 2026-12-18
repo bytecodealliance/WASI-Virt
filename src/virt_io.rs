@@ -66,6 +66,11 @@ pub struct VirtFs {
     /// Enable verbatim host preopens
     #[serde(default)]
     pub host_preopens: bool,
+    /// Allow the component to change host-backed files and directories: runtime directories
+    /// and files, and host preopens. The host's own permissions still apply. Without this, the
+    /// virtual filesystem is read-only. Embedded files are always read-only.
+    #[serde(default)]
+    pub allow_writes: bool,
     /// Filesystem state to virtualize
     #[serde(default)]
     pub preopens: BTreeMap<String, FsEntry>,
@@ -103,6 +108,14 @@ impl VirtFs {
     /// Allow host preopens at runtime
     pub fn allow_host_preopens(&mut self) {
         self.host_preopens = true;
+    }
+    /// Allow the component to change host-backed files and directories, where the host allows
+    pub fn allow_writes(&mut self) {
+        self.allow_writes = true;
+    }
+    /// Make the virtual filesystem read-only, whatever the host allows (the default)
+    pub fn deny_writes(&mut self) {
+        self.allow_writes = false;
     }
     /// Add a preopen entry
     pub fn preopen(&mut self, name: String, preopen: FsEntry) -> &mut Self {
@@ -306,6 +319,7 @@ const FLAGS_IGNORE_STDOUT: u32 = 1 << 4;
 const FLAGS_IGNORE_STDERR: u32 = 1 << 5;
 const FLAGS_HOST_PREOPENS: u32 = 1 << 6;
 const FLAGS_HOST_PASSTHROUGH: u32 = 1 << 7;
+const FLAGS_FS_WRITES: u32 = 1 << 8;
 
 pub(crate) fn create_io_virt<'a>(
     module: &'a mut Module,
@@ -318,6 +332,9 @@ pub(crate) fn create_io_virt<'a>(
     if let Some(fs) = fs {
         if fs.host_preopens {
             flags |= FLAGS_HOST_PREOPENS;
+        }
+        if fs.allow_writes {
+            flags |= FLAGS_FS_WRITES;
         }
     }
     let mut disable_stdio = true;

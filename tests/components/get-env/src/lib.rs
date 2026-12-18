@@ -18,6 +18,9 @@ impl Guest for VirtTestComponent {
     fn test_file_read(_path: String) -> String {
         unimplemented!();
     }
+    fn test_fs_op(_op: FsOp) -> Result<String, String> {
+        unimplemented!();
+    }
     fn test_stdio() -> () {
         unimplemented!();
     }

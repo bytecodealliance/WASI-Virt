@@ -1,0 +1,29 @@
+component = "fs-ops"
+
+# Tries to write into a `runtime-dir` whose host directory is read-only.
+#
+# `allow-writes` lets writes through to the host, but the host's permissions
+# still apply: a component cannot write where the host does not allow it. See
+# fs-host-dir-write.toml for a write that succeeds.
+
+# `host-fs-writable` is not set, so the harness preopens the repository root
+# read-only.
+
+[virt-opts.stdio]
+stdin = "allow"
+stdout = "allow"
+stderr = "allow"
+
+[virt-opts.fs]
+allow-writes = true
+
+[virt-opts.fs.preopens."/out"]
+runtime-dir = "/tests/generated/fs-host-readonly-write"
+
+[expect.fs-ops]
+host-dir = "tests/generated/fs-host-readonly-write"
+ops = [
+  { op = "write-file", path = "/out/result.txt", contents = "text", error = "PermissionDenied" },
+  { op = "create-dir", path = "/out/dir", error = "PermissionDenied" },
+]
+host-absent = ["result.txt", "dir"]

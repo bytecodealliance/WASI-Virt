@@ -20,7 +20,7 @@ Supports all of the current WASI subsystems:
 - [Environment](#env): Set environment variables, configure host environment variable permissions
 - [Config](#config): Set configuration, configure host property permissions
 - [Exit](#exit): Allow / Deny
-- [Filesystem](#filesystem): Mount a read-only filesystem, configure host filesystem preopen remappings or pass-through.
+- [Filesystem](#filesystem): Mount a read-only filesystem, configure host filesystem preopen remappings or pass-through, optionally writable.
 - [HTTP](#http): Allow / Deny
 - [Random](#random): Allow / Deny
 - [Sockets](#sockets): Allow / Deny
@@ -117,7 +117,15 @@ wasi-virt component.wasm --preopen /=/restricted/path -o virt.wasm
 
 # Providing both host and virtual preopens
 wasi-virt component.wasm --mount /virt-dir=./local --preopen /host-dir=/host/path -o virt.wasm
+
+# Allowing writes to host preopen mappings
+wasi-virt component.wasm --preopen /out=/host/out --allow-fs-write -o virt.wasm
 ```
+
+The virtualized filesystem is read-only by default, even where the host allows writes.
+With `--allow-fs-write`, writes to host-backed files and directories (`--preopen` mappings, runtime files and directories, and host preopens allowed with `--allow-fs`) pass through to the host, and the host's own permissions still apply.
+Files mounted with `--mount` are embedded in the component and always read-only.
+A mount point itself cannot be removed or renamed, and nothing can be renamed over it.
 
 ### HTTP
 

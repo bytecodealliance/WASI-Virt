@@ -65,6 +65,9 @@ impl Guest for VirtTestComponent {
             "ERR: Not a file or dir".into()
         }
     }
+    fn test_fs_op(_op: FsOp) -> Result<String, String> {
+        unimplemented!();
+    }
     fn test_stdio() -> () {
         unimplemented!();
     }

@@ -1,0 +1,17 @@
+component = "fs-ops"
+
+# Builds the virtualization with the `wasi-virt` command, without
+# `--allow-fs-write`: a `--preopen` mapping is read-only, even where the host
+# allows writes.
+
+host-fs-writable = true
+
+virt-args = ["--preopen=/out=/fs-cli-write-denied"]
+
+[expect.fs-ops]
+host-dir = "tests/generated/fs-cli-write-denied"
+ops = [
+  { op = "write-file", path = "/out/result.txt", contents = "text", error = "PermissionDenied" },
+  { op = "create-dir", path = "/out/dir", error = "PermissionDenied" },
+]
+host-absent = ["result.txt", "dir"]
