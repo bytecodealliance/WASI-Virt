@@ -2120,7 +2120,7 @@ fn stat_map(s: filesystem_types::DescriptorStat) -> DescriptorStat {
         type_: descriptor_ty_map(s.type_),
         link_count: s.link_count,
         size: s.size,
-        data_access_timestamp: s.data_modification_timestamp,
+        data_access_timestamp: s.data_access_timestamp,
         data_modification_timestamp: s.data_modification_timestamp,
         status_change_timestamp: s.status_change_timestamp,
     }
