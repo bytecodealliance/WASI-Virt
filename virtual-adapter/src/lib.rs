@@ -2,6 +2,7 @@
 
 mod config;
 mod env;
+mod http_allow;
 mod io;
 
 pub(crate) struct VirtAdapter;

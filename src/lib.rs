@@ -11,6 +11,7 @@ use virt_deny::{
     deny_clocks_virt, deny_exit_virt, deny_http_virt, deny_random_virt, deny_sockets_virt,
 };
 use virt_env::{create_env_virt, strip_env_virt};
+use virt_http::create_http_virt;
 use virt_io::{create_io_virt, VirtStdio};
 use walrus_ops::strip_virt;
 use wasm_metadata::Producers;
@@ -22,12 +23,14 @@ mod stub_preview1;
 mod virt_config;
 mod virt_deny;
 mod virt_env;
+mod virt_http;
 mod virt_io;
 mod walrus_ops;
 
 pub use stub_preview1::stub_preview1;
 pub use virt_config::{HostConfig, VirtConfig};
 pub use virt_env::{HostEnv, VirtEnv};
+pub use virt_http::{HttpAllowRule, HttpPath};
 pub use virt_io::{FsEntry, StdioCfg, VirtFs, VirtualFiles};
 
 pub const DEFAULT_INSERT_WASI_VERSION: Version = Version::new(0, 2, 12);
@@ -60,6 +63,9 @@ pub struct WasiVirt {
     pub(crate) clocks: Option<bool>,
     /// Http virtualization
     pub(crate) http: Option<bool>,
+    /// If set, HTTP is allowed, but only outgoing requests that match one of these rules. It is an
+    /// error to set this and also deny HTTP.
+    pub(crate) http_allow_list: Option<Vec<HttpAllowRule>>,
     /// Sockets virtualization
     pub(crate) sockets: Option<bool>,
     /// Random virtualization
@@ -141,6 +147,13 @@ impl WasiVirt {
     /// Enable/disable virtualization of `wasi:http`
     pub fn http(&mut self, virtualize: bool) {
         self.http = Some(virtualize);
+    }
+
+    /// Allow outgoing HTTP requests, but only those that use HTTPS and match one of `rules`.
+    /// Every other request fails with `HTTP-request-denied` without reaching the host.
+    pub fn http_allow(&mut self, rules: impl IntoIterator<Item = HttpAllowRule>) {
+        self.http = Some(true);
+        self.http_allow_list = Some(rules.into_iter().collect());
     }
 
     /// Enable/disable virtualization of `wasi:sockets`
@@ -277,6 +290,7 @@ impl WasiVirt {
         }
         if !found_prefixes.contains("wasi:http/") {
             self.http = None;
+            self.http_allow_list = None;
         }
         if !found_prefixes.contains("wasi:sockets/") {
             self.sockets = None;
@@ -299,6 +313,16 @@ impl WasiVirt {
 
     /// Finish the WASI module
     pub fn finish(&mut self) -> Result<VirtResult> {
+        // An allow list allows HTTP, as `http_allow` does, so that a config file with an allow list
+        // need not also set `http = true`.
+        if self.http_allow_list.is_some() {
+            match self.http {
+                None => self.http = Some(true),
+                Some(true) => {}
+                Some(false) => bail!("an HTTP allow list is given, but HTTP is denied"),
+            }
+        }
+
         let insert_wasi_version = &self
             .wasi_version
             .clone()
@@ -557,6 +581,10 @@ impl WasiVirt {
                 resolve
                     .merge_worlds(io_http_world, base_world, &mut clone_maps)
                     .context("failed to merge with HTTP I/O world")?;
+                if let Some(rules) = &self.http_allow_list {
+                    create_http_virt(&mut module, rules)
+                        .context("failed to write the HTTP allow list")?;
+                }
             }
         } else {
             strip_virt(&mut module, &["wasi:http/"]).context("failed to strip HTTP exports")?;

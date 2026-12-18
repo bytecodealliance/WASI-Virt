@@ -212,6 +212,7 @@ world virt-test {
   import wasi:cli/terminal-stdin@0.2.12;
   import wasi:cli/terminal-stdout@0.2.12;
   import wasi:cli/terminal-stderr@0.2.12;
+  import wasi:http/outgoing-handler@0.2.12;
 
   export test-get-env: func() -> list<tuple<string, string>>;
   export test-get-config: func() -> list<tuple<string, string>>;
@@ -238,4 +239,7 @@ world virt-test {
   /// On failure, returns the kind of the I/O error, such as `NotFound`.
   export test-fs-op: func(op: fs-op) -> result<string, string>;
   export test-stdio: func();
+  /// Sends a request with the given method (such as `GET`), scheme (`http` or `https`, or none),
+  /// authority and path, and returns whether it was refused with `HTTP-request-denied`.
+  export test-http-request: func(method: string, scheme: option<string>, authority: string, path-with-query: string) -> bool;
 }

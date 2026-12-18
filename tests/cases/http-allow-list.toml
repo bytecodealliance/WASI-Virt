@@ -1,0 +1,164 @@
+component = "http-request"
+compose = true
+
+# The allow list below allows HTTP, without `http = true`. HTTP is virtualized with the other
+# subsystems whose types it shares or depends on: the adapter's HTTP types use its virtual
+# `wasi:io` streams and `wasi:clocks` durations, so the component's filesystem and stdio must use
+# them too.
+[virt-opts]
+clocks = true
+fs.host-preopens = false
+stdio.stdin = "ignore"
+stdio.stdout = "ignore"
+stdio.stderr = "ignore"
+
+[[virt-opts.http-allow-list]]
+method = "GET"
+authority = "api.example.com"
+path-prefix = "/v1/score"
+
+[[virt-opts.http-allow-list]]
+method = "POST"
+authority = "api.example.com"
+path-prefix = "/v1/submit/"
+
+[[virt-opts.http-allow-list]]
+method = "GET"
+authority = "api.example.com"
+path = "/v1/status"
+
+# Each request is either allowed, and passed to the host, or refused by the adapter.
+[[expect.http-requests]]
+method = "GET"
+scheme = "https"
+authority = "api.example.com"
+path-with-query = "/v1/score"
+allowed = true
+
+[[expect.http-requests]]
+method = "GET"
+scheme = "https"
+authority = "api.example.com"
+path-with-query = "/v1/score?card=1"
+allowed = true
+
+[[expect.http-requests]]
+method = "GET"
+scheme = "https"
+authority = "api.example.com"
+path-with-query = "/v1/score/x"
+allowed = true
+
+[[expect.http-requests]]
+method = "GET"
+scheme = "https"
+authority = "api.example.com"
+path-with-query = "/v1/score/a..b"
+allowed = true
+
+# A request without a scheme is sent over HTTPS.
+[[expect.http-requests]]
+method = "GET"
+authority = "api.example.com"
+path-with-query = "/v1/score"
+allowed = true
+
+[[expect.http-requests]]
+method = "GET"
+scheme = "https"
+authority = "API.EXAMPLE.COM"
+path-with-query = "/v1/score"
+allowed = true
+
+[[expect.http-requests]]
+method = "POST"
+scheme = "https"
+authority = "api.example.com"
+path-with-query = "/v1/submit/abc"
+allowed = true
+
+# The prefix only matches whole path segments.
+[[expect.http-requests]]
+method = "GET"
+scheme = "https"
+authority = "api.example.com"
+path-with-query = "/v1/scores"
+allowed = false
+
+[[expect.http-requests]]
+method = "POST"
+scheme = "https"
+authority = "api.example.com"
+path-with-query = "/v1/score"
+allowed = false
+
+[[expect.http-requests]]
+method = "GET"
+scheme = "http"
+authority = "api.example.com"
+path-with-query = "/v1/score"
+allowed = false
+
+[[expect.http-requests]]
+method = "GET"
+scheme = "https"
+authority = "other.example.com"
+path-with-query = "/v1/score"
+allowed = false
+
+[[expect.http-requests]]
+method = "GET"
+scheme = "https"
+authority = "api.example.com:8443"
+path-with-query = "/v1/score"
+allowed = false
+
+[[expect.http-requests]]
+method = "POST"
+scheme = "https"
+authority = "api.example.com"
+path-with-query = "/v1/submit"
+allowed = false
+
+[[expect.http-requests]]
+method = "GET"
+scheme = "https"
+authority = "api.example.com"
+path-with-query = "/v1/score/../../admin"
+allowed = false
+
+[[expect.http-requests]]
+method = "GET"
+scheme = "https"
+authority = "api.example.com"
+path-with-query = "/v1/score/%2E%2e/admin"
+allowed = false
+
+# An exact path allows that path, with any query, and nothing else.
+[[expect.http-requests]]
+method = "GET"
+scheme = "https"
+authority = "api.example.com"
+path-with-query = "/v1/status"
+allowed = true
+
+[[expect.http-requests]]
+method = "GET"
+scheme = "https"
+authority = "api.example.com"
+path-with-query = "/v1/status?verbose=1"
+allowed = true
+
+[[expect.http-requests]]
+method = "GET"
+scheme = "https"
+authority = "api.example.com"
+path-with-query = "/v1/status/x"
+allowed = false
+
+[[expect.http-requests]]
+method = "GET"
+scheme = "https"
+authority = "api.example.com"
+path-with-query = "/v1/status/"
+allowed = false
